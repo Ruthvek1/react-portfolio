@@ -17,6 +17,7 @@ router = APIRouter()
 
 @router.post("/upload")
 def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     chunk_size: int = 1000,
     chunk_overlap: int = 200,
@@ -48,8 +49,17 @@ def upload_document(
     db.commit()
     db.refresh(db_doc)
     
-    # Enqueue background task
-    task = process_document.delay(db_doc.id, temp_filepath, file_extension, chunk_size, chunk_overlap)
+    # Enqueue background task directly in FastAPI (bypasses Celery to save memory)
+    # Pass None as the 'self' argument since it's not running as a bound Celery task here
+    background_tasks.add_task(
+        process_document, 
+        None, 
+        db_doc.id, 
+        temp_filepath, 
+        file_extension, 
+        chunk_size, 
+        chunk_overlap
+    )
     
     # Invalidate document list cache
     CacheService.delete("documents_list")
@@ -57,7 +67,7 @@ def upload_document(
     return {
         "message": "Document uploaded successfully and is being processed", 
         "document_id": db_doc.id,
-        "task_id": task.id
+        "task_id": f"fastapi-bg-{db_doc.id}"
     }
 
 @router.get("/tasks/{task_id}")

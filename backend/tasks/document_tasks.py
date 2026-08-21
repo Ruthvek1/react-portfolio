@@ -18,8 +18,13 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
     start_time = time.time()
     db = SessionLocal()
     try:
+        # Helper to safely update celery state if running as a celery task
+        def safe_update_state(status_msg):
+            if hasattr(self, 'update_state'):
+                self.update_state(state='PROGRESS', meta={'status': status_msg})
+
         # Update celery state
-        self.update_state(state='PROGRESS', meta={'status': 'Initializing'})
+        safe_update_state('Initializing')
         
         document = db.query(Document).filter(Document.id == document_id).first()
         if not document:
@@ -41,7 +46,7 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
         document.status = DocumentStatus.PROCESSING
         document.content_hash = content_hash
         db.commit()
-        self.update_state(state='PROGRESS', meta={'status': 'Processing'})
+        safe_update_state('Processing')
         
         logger.info(f"Extracting text for document {document_id}")
         text = DocumentService.extract_text(file_bytes, file_type)
@@ -49,7 +54,7 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
         # 2. CHUNKED
         document.status = DocumentStatus.CHUNKED
         db.commit()
-        self.update_state(state='PROGRESS', meta={'status': 'Chunked'})
+        safe_update_state('Chunked')
         
         logger.info(f"Chunking text for document {document_id}")
         chunks = DocumentService.chunk_text(text, chunk_size=chunk_size, overlap=chunk_overlap)
@@ -57,7 +62,7 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
         # 3. EMBEDDED (and INDEXED combined since pgvector handles both via save)
         document.status = DocumentStatus.EMBEDDED
         db.commit()
-        self.update_state(state='PROGRESS', meta={'status': 'Embedding'})
+        safe_update_state('Embedding')
         
         logger.info(f"Generating embeddings for {len(chunks)} chunks of document {document_id}")
         
