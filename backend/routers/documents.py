@@ -11,6 +11,7 @@ from backend.tasks.document_tasks import process_document
 from backend.core.celery_app import celery_app
 import os
 import uuid
+import shutil
 
 router = APIRouter()
 
@@ -26,17 +27,15 @@ def upload_document(
     file_extension = file.filename.split('.')[-1].lower()
     if file_extension not in ["pdf", "docx", "txt", "md"]:
         raise HTTPException(status_code=400, detail="Unsupported file format")
-
-    content = file.file.read()
     
-    # Save file to temporary location for Celery to pick up
+    # Save file to temporary location directly via stream to save memory
     upload_dir = "backend/uploads"
     os.makedirs(upload_dir, exist_ok=True)
     temp_filename = f"{uuid.uuid4()}.{file_extension}"
     temp_filepath = os.path.join(upload_dir, temp_filename)
     
-    with open(temp_filepath, "wb") as f:
-        f.write(content)
+    with open(temp_filepath, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
     
     # Create DB entry
     db_doc = Document(
