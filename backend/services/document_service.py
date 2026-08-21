@@ -7,21 +7,22 @@ logger = logging.getLogger(__name__)
 
 class DocumentService:
     @staticmethod
-    def extract_text(file_bytes: bytes, file_type: str) -> str:
+    def extract_text(file_path: str, file_type: str) -> str:
         text = ""
         try:
             if file_type == "pdf":
-                reader = PdfReader(io.BytesIO(file_bytes))
+                reader = PdfReader(file_path)
                 for page in reader.pages:
                     page_text = page.extract_text()
                     if page_text:
                         text += page_text + "\n\n"
             elif file_type == "docx":
-                doc = DocxDocument(io.BytesIO(file_bytes))
+                doc = DocxDocument(file_path)
                 for para in doc.paragraphs:
                     text += para.text + "\n"
             elif file_type in ["txt", "md"]:
-                text = file_bytes.decode("utf-8")
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
             else:
                 raise ValueError(f"Unsupported file type: {file_type}")
         except Exception as e:
