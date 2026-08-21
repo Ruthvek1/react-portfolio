@@ -7,7 +7,7 @@ from backend.core.deps import get_current_active_user, get_current_admin_user
 from backend.core.cache import CacheService
 from backend.models.user import User
 from backend.models.document import Document, DocumentStatus
-from backend.tasks.document_tasks import process_document
+from backend.tasks.document_tasks import _process_document_impl
 import os
 import uuid
 import shutil
@@ -50,9 +50,10 @@ def upload_document(
     
     # Use FastAPI BackgroundTasks instead of Celery to avoid spawning a second process.
     # This saves ~250MB of RAM — critical for Render's 512MB free tier.
+    # Call _process_document_impl directly (not the Celery-wrapped version)
     # Pass None as 'self' since it's not running as a bound Celery task.
     background_tasks.add_task(
-        process_document, 
+        _process_document_impl, 
         None, 
         db_doc.id, 
         temp_filepath, 
