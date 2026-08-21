@@ -44,6 +44,9 @@ DOCUMENT_CHUNKS_INDEXED = Counter(
 )
 
 def setup_observability(app=None, celery_app=None, engine=None):
+    if os.getenv("ENABLE_OTLP_EXPORTER") != "true":
+        return
+
     resource = Resource.create(attributes={
         "service.name": "athenis-backend",
         "service.version": "1.0.0"
@@ -53,10 +56,8 @@ def setup_observability(app=None, celery_app=None, engine=None):
     tracer_provider = TracerProvider(resource=resource)
     otlp_endpoint = os.getenv("OTLP_ENDPOINT", "http://localhost:4317")
     
-    # We only add the exporter if explicitly configured in production to avoid local grpc errors
-    if os.getenv("ENABLE_OTLP_EXPORTER") == "true":
-        processor = BatchSpanProcessor(OTLPSpanExporter(endpoint=otlp_endpoint, insecure=True))
-        tracer_provider.add_span_processor(processor)
+    processor = BatchSpanProcessor(OTLPSpanExporter(endpoint=otlp_endpoint, insecure=True))
+    tracer_provider.add_span_processor(processor)
         
     trace.set_tracer_provider(tracer_provider)
     
