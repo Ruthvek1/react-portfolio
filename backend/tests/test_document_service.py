@@ -16,12 +16,22 @@ def test_chunk_text():
     for chunk in chunks:
         assert len(chunk) <= chunk_size + 50  # Allow some leeway for clean breaks
         
+import os
+import tempfile
+
 def test_extract_text_txt():
     # Arrange
-    file_bytes = b"Hello world! This is a test file."
+    content = b"Hello world! This is a test file."
     
-    # Act
-    text = DocumentService.extract_text(file_bytes, "txt")
-    
-    # Assert
-    assert "Hello world!" in text
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+        
+    try:
+        # Act
+        text = DocumentService.extract_text(tmp_path, "txt")
+        
+        # Assert
+        assert "Hello world!" in text
+    finally:
+        os.unlink(tmp_path)
