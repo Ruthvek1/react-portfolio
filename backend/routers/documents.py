@@ -8,7 +8,6 @@ from backend.core.cache import CacheService
 from backend.models.user import User
 from backend.models.document import Document, DocumentStatus
 from backend.tasks.document_tasks import process_document
-from backend.core.celery_app import celery_app
 import os
 import uuid
 import shutil
@@ -49,8 +48,9 @@ def upload_document(
     db.commit()
     db.refresh(db_doc)
     
-    # Enqueue background task directly in FastAPI (bypasses Celery to save memory)
-    # Pass None as the 'self' argument since it's not running as a bound Celery task here
+    # Use FastAPI BackgroundTasks instead of Celery to avoid spawning a second process.
+    # This saves ~250MB of RAM — critical for Render's 512MB free tier.
+    # Pass None as 'self' since it's not running as a bound Celery task.
     background_tasks.add_task(
         process_document, 
         None, 
@@ -67,16 +67,17 @@ def upload_document(
     return {
         "message": "Document uploaded successfully and is being processed", 
         "document_id": db_doc.id,
-        "task_id": f"fastapi-bg-{db_doc.id}"
+        "task_id": f"bg-{db_doc.id}"
     }
 
 @router.get("/tasks/{task_id}")
 def get_task_status(task_id: str, current_user: User = Depends(get_current_admin_user)):
-    task_result = celery_app.AsyncResult(task_id)
+    # With BackgroundTasks, we don't have Celery task tracking.
+    # The frontend polls the document status directly instead.
     return {
         "task_id": task_id,
-        "status": task_result.status,
-        "result": task_result.result if task_result.ready() else None
+        "status": "PROCESSING",
+        "result": None
     }
 
 @router.get("/")

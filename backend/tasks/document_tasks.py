@@ -1,10 +1,8 @@
 import logging
 from backend.core.database import SessionLocal
-from backend.core.celery_app import celery_app
 from backend.models.document import Document, DocumentChunk, DocumentStatus
 from backend.services.document_service import DocumentService
 from backend.services.embedding_service import EmbeddingService
-from backend.core.observability import CELERY_TASK_LATENCY, DOCUMENT_CHUNKS_INDEXED
 from sqlalchemy import func
 import hashlib
 import os
@@ -13,13 +11,30 @@ import gc
 
 logger = logging.getLogger(__name__)
 
-@celery_app.task(bind=True, name="process_document_task")
-def process_document(self, document_id: int, file_path: str, file_type: str, chunk_size: int = 1000, chunk_overlap: int = 200):
+# Keep the Celery decorator conditional so the function works both as a Celery task
+# (production) and as a plain function called by FastAPI BackgroundTasks (free tier).
+try:
+    from backend.core.celery_app import celery_app
+    @celery_app.task(bind=True, name="process_document_task")
+    def process_document(self, document_id: int, file_path: str, file_type: str, chunk_size: int = 1000, chunk_overlap: int = 200):
+        return _process_document_impl(self, document_id, file_path, file_type, chunk_size, chunk_overlap)
+except Exception:
+    # Celery not available (free tier) — define as plain function
+    def process_document(self, document_id: int, file_path: str, file_type: str, chunk_size: int = 1000, chunk_overlap: int = 200):
+        return _process_document_impl(self, document_id, file_path, file_type, chunk_size, chunk_overlap)
+
+
+def _process_document_impl(self, document_id: int, file_path: str, file_type: str, chunk_size: int = 1000, chunk_overlap: int = 200):
+    """Core document processing logic. Works whether called from Celery or BackgroundTasks."""
     start_time = time.time()
     db = SessionLocal()
     try:
-        # Update celery state
-        self.update_state(state='PROGRESS', meta={'status': 'Initializing'})
+        # Helper to safely update celery state if running as a celery task
+        def safe_update_state(status_msg):
+            if self is not None and hasattr(self, 'update_state'):
+                self.update_state(state='PROGRESS', meta={'status': status_msg})
+
+        safe_update_state('Initializing')
         
         document = db.query(Document).filter(Document.id == document_id).first()
         if not document:
@@ -42,7 +57,7 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
         document.status = DocumentStatus.PROCESSING
         document.content_hash = content_hash
         db.commit()
-        self.update_state(state='PROGRESS', meta={'status': 'Processing'})
+        safe_update_state('Processing')
         
         logger.info(f"Extracting text for document {document_id}")
         text = DocumentService.extract_text(file_path, file_type)
@@ -50,7 +65,7 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
         # 2. CHUNKED
         document.status = DocumentStatus.CHUNKED
         db.commit()
-        self.update_state(state='PROGRESS', meta={'status': 'Chunked'})
+        safe_update_state('Chunked')
         
         logger.info(f"Chunking text for document {document_id}")
         chunks = DocumentService.chunk_text(text, chunk_size=chunk_size, overlap=chunk_overlap)
@@ -58,12 +73,11 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
         # 3. EMBEDDED (and INDEXED combined since pgvector handles both via save)
         document.status = DocumentStatus.EMBEDDED
         db.commit()
-        self.update_state(state='PROGRESS', meta={'status': 'Embedding'})
+        safe_update_state('Embedding')
         
         logger.info(f"Generating embeddings for {len(chunks)} chunks of document {document_id}")
         
-        # Batch requests to OpenAI/Gemini can handle multiple strings, but let's do it in manageable batches
-        # Reduced to 5 to aggressively save memory on 512MB free tier hosting
+        # Batch requests — reduced to 5 to aggressively save memory on 512MB free tier hosting
         batch_size = 5
         for i in range(0, len(chunks), batch_size):
             batch_chunks = chunks[i:i+batch_size]
@@ -101,8 +115,7 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
             
             db.commit()
             
-            
-            # Sleep to respect Gemini's 100 requests per minute limit (which is ~1.6 req/sec)
+            # Sleep to respect Gemini's 100 requests per minute limit (~1.6 req/sec)
             time.sleep(2)
             
             # Force garbage collection to prevent OOM kills on memory-constrained environments
@@ -115,9 +128,6 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
         document.status = DocumentStatus.READY
         db.commit()
         
-        # Record metrics
-        DOCUMENT_CHUNKS_INDEXED.inc(len(chunks))
-        
         logger.info(f"Document {document_id} successfully processed and ready.")
         
         return {"document_id": document_id, "status": "READY", "chunks": len(chunks)}
@@ -129,9 +139,6 @@ def process_document(self, document_id: int, file_path: str, file_type: str, chu
             document.status = DocumentStatus.FAILED
             db.commit()
     finally:
-        latency = time.time() - start_time
-        CELERY_TASK_LATENCY.labels(task_name="process_document").observe(latency)
-        
         # Invalidate document list cache so the UI sees the final status (READY or FAILED)
         from backend.core.cache import CacheService
         CacheService.delete("documents_list")

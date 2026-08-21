@@ -1,19 +1,8 @@
-from opentelemetry import trace, metrics
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
-from opentelemetry.instrumentation.celery import CeleryInstrumentor
 import os
 
 from prometheus_client import Counter, Histogram, Gauge
 
-# Prometheus Custom Metrics
+# Prometheus Custom Metrics — these are lightweight and always available
 RAG_RETRIEVAL_LATENCY = Histogram(
     'rag_retrieval_latency_seconds',
     'Time spent retrieving vectors from pgvector',
@@ -44,15 +33,28 @@ DOCUMENT_CHUNKS_INDEXED = Counter(
 )
 
 def setup_observability(app=None, celery_app=None, engine=None):
+    """Only load heavy OpenTelemetry libraries when explicitly enabled.
+    
+    On the free tier (512MB), importing these libraries wastes ~100-150MB of RAM.
+    They are only needed when shipping traces to an OTLP collector in production.
+    """
     if os.getenv("ENABLE_OTLP_EXPORTER") != "true":
         return
+
+    # Lazy imports — only loaded when actually needed
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
     resource = Resource.create(attributes={
         "service.name": "athenis-backend",
         "service.version": "1.0.0"
     })
 
-    # Tracer Setup
     tracer_provider = TracerProvider(resource=resource)
     otlp_endpoint = os.getenv("OTLP_ENDPOINT", "http://localhost:4317")
     
@@ -61,7 +63,6 @@ def setup_observability(app=None, celery_app=None, engine=None):
         
     trace.set_tracer_provider(tracer_provider)
     
-    # Instrumentation
     if app:
         FastAPIInstrumentor.instrument_app(app, tracer_provider=tracer_provider)
     if engine:
@@ -69,5 +70,3 @@ def setup_observability(app=None, celery_app=None, engine=None):
             engine=engine,
             tracer_provider=tracer_provider,
         )
-    if celery_app:
-        CeleryInstrumentor().instrument()
